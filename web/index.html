@@ -99,6 +99,7 @@ input.q::placeholder { color:var(--muted); font-weight:400; }
     <p class="lede">Type Sanskrit or English and see where each tokenizer cuts it. Runs in your browser.</p>
     <textarea id="in" lang="sa" spellcheck="false" placeholder="Paste or type text here" aria-label="Text to tokenize"></textarea>
     <label class="join"><input type="checkbox" id="join" checked> Remove spaces between Devanagari words</label>
+    <p class="legend" id="note" hidden>IAST detected. Grantha converts it to Devanagari, tokenizes, and shows each cut back in IAST. The other tokenizers get the IAST exactly as typed.</p>
     <div class="add">
       <label for="q">Compare with</label>
       <div class="combo"><input class="q" id="q" role="combobox" aria-expanded="false" aria-controls="list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search Gemma, Llama, Qwen, Sarvam..."><ul class="list" id="list" role="listbox" hidden></ul></div>
@@ -110,6 +111,7 @@ input.q::placeholder { color:var(--muted); font-weight:400; }
 
 <script type="module">
 import { PreTrainedTokenizer, AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2";
+import { toDevanagariText, iastPieces } from "./iast.js";
 env.allowLocalModels = false;
 
 const MAX = 1500;
@@ -214,7 +216,11 @@ function layout() {
 
 function paint() {
   const raw = $("in").value.slice(0, MAX);
-  const text = $("join").checked ? raw.replace(/(?<=[\u0900-\u097F])[ \t]+(?=[\u0900-\u097F])/g, "") : raw;
+  const join = (t) => $("join").checked ? t.replace(/(?<=[\u0900-\u097F])[ \t]+(?=[\u0900-\u097F])/g, "") : t;
+  const deva = toDevanagariText(raw);
+  const isIast = deva !== raw.normalize("NFC");
+  $("note").hidden = !isIast;
+  const text = join(raw);
   const words = raw.split(/\s+/).filter(Boolean).length;
   const g = state.get("grantha");
   const maxCount = Math.max(1, ...order.map((k) => state.get(k).count || 0));
@@ -226,8 +232,13 @@ function paint() {
     if (s.status === "loading") { st.textContent = "Loading " + s.name + " from Hugging Face. The first load can take a few seconds."; flow.textContent = ""; fig.textContent = ""; delta.textContent = ""; continue; }
     if (s.status === "error") { st.className = "state err"; st.textContent = s.name + " could not be loaded: " + s.error; flow.textContent = ""; fig.textContent = ""; delta.textContent = ""; continue; }
     st.textContent = "";
+    const own = key === "grantha" && isIast;
     if (!text.trim()) { flow.textContent = ""; fig.textContent = ""; delta.textContent = ""; b.querySelector(".bar i").style.width = "0"; s.count = 0; continue; }
-    s.tokens = tokenize(s.tk, text); s.count = s.tokens.length;
+    s.tokens = tokenize(s.tk, own ? join(deva) : text); s.count = s.tokens.length;
+    if (own && !s.tokens.some((t) => t.partial)) {
+      const pieces = iastPieces(s.tokens.map((t) => t.t));
+      s.tokens = s.tokens.map((t, i) => ({ ...t, t: pieces[i] }));
+    }
     renderFlow(flow, s.tokens);
     fig.textContent = ""; fig.append(el("b", "", String(s.count)), document.createTextNode("tokens, " + (s.count / Math.max(words, 1)).toFixed(2) + " per word"));
     if (key === "grantha" || !g.count) delta.textContent = "";
