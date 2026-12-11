@@ -7,36 +7,27 @@ MISC = {"ं": "ṃ", "ः": "ḥ", "ँ": "m̐", "ऽ": "'", "।": "|", "॥":
 DIG = dict(zip("०१२३४५६७८९", "0123456789"))
 
 
-def to_iast(s):
+OTHER = {**IV, **MAT, **MISC, **DIG}
+
+
+def convert_map(s):
     s = unicodedata.normalize("NFC", s)
-    out, i, n = [], 0, len(s)
-    while i < n:
-        c = s[i]
+    out, starts, pos, n = [], [], 0, len(s)
+    for i, c in enumerate(s):
+        starts.append(pos)
         if c in CONS:
             nxt = s[i + 1] if i + 1 < n else ""
-            out.append(CONS[c])
-            if nxt == "्":
-                i += 2
-                continue
-            if nxt in MAT:
-                out.append(MAT[nxt])
-                i += 2
-                continue
-            out.append("a")
-            i += 1
-        elif c in IV:
-            out.append(IV[c])
-            i += 1
-        elif c in MISC:
-            out.append(MISC[c])
-            i += 1
-        elif c in DIG:
-            out.append(DIG[c])
-            i += 1
+            x = CONS[c] + ("" if nxt == "्" or nxt in MAT else "a")
         else:
-            out.append(c)
-            i += 1
-    return "".join(out)
+            x = OTHER.get(c, c)
+        out.append(x)
+        pos += len(x)
+    starts.append(pos)
+    return "".join(out), starts
+
+
+def to_iast(s):
+    return convert_map(s)[0]
 
 
 if __name__ == "__main__":
