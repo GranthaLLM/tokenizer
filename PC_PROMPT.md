@@ -102,6 +102,31 @@ vllm serve buddhist-nlp/mitra-qwen35-translate --dtype bfloat16 --max-model-len 
 
 Keep it running (tmux). Tell the user when it prints that the server is up. The user then tunnels from the Mac with `ssh -L 8000:localhost:8000 <pc>` and runs the eval there. Do not run the eval on this machine.
 
+## 6. Vocabulary expansion, mean vs distilled initialisation
+
+Goal: keep the base vocabulary and its embedding rows, and append Grantha's Devanagari pieces, instead of replacing the tokenizer as step 4 does. Runs on the 3090 or an Apple Silicon Mac. Needs `data/pool/train.parquet` as in step 4, and FLORES-200 (CC-BY-SA 4.0) for the English guard:
+
+```bash
+mkdir -p data/flores
+curl -L https://dl.fbaipublicfiles.com/nllb/flores200_dataset.tar.gz | tar -xz -C data/flores
+```
+
+Pass criterion, fixed before any run (the thresholds live in `tools/compare_arms.py`, do not change them after seeing results). Final bits per byte after equal training tokens:
+
+1. An expanded arm whose English is more than 0.01 above the untrained base is out.
+2. Expansion passes if a remaining arm is no worse on held-out DCS than `native` (original tokenizer, whole embedding matrix trained).
+3. Distillation replaces the mean only if it is at least 0.01 better on DCS.
+
+```bash
+python tools/expand_tok.py        # builds data/expand/tokenizer and checks it, must exit 0
+python tools/expand.py native  --tokens 20000000 --eval-every 2000000
+python tools/expand.py mean    --tokens 20000000 --eval-every 2000000
+python tools/expand.py distill --tokens 20000000 --eval-every 2000000
+python tools/compare_arms.py
+```
+
+Commit `results/expand/*.json`. On another base, pass `--base` to the first four commands and use a separate `--out` directory.
+
 ## What to report
 
 1. GPU name and whether the three proxy runs finished.
