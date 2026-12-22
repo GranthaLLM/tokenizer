@@ -15,22 +15,19 @@ proto.ParseFromString(open(model, "rb").read())
 ex = SentencePieceExtractor(model).extract(BPE)
 vocab, merges = ex["vocab"], ex["merges"]
 unk = proto.pieces[proto.trainer_spec.unk_id].piece
-special = [p.piece for p in proto.pieces if p.type in (2, 3, 4)]
-user = [p.piece for p in proto.pieces if p.type == 4]
+control = [p.piece for p in proto.pieces if p.type == 3]
 tok = Tokenizer(BPE(vocab, merges, unk_token=unk, fuse_unk=True, byte_fallback=True, dropout=None))
 tok.normalizer = normalizers.Sequence([normalizers.NFC(), normalizers.Prepend("▁"), normalizers.Replace(" ", "▁")])
 tok.pre_tokenizer = None
 tok.decoder = decoders.Sequence([decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse(), decoders.Strip(content=" ", left=1, right=0)])
 bos, eos = proto.pieces[proto.trainer_spec.bos_id].piece, proto.pieces[proto.trainer_spec.eos_id].piece
 pad = proto.pieces[proto.trainer_spec.pad_id].piece if proto.trainer_spec.pad_id >= 0 else None
-tok.add_special_tokens([t for t in [unk, bos, eos, pad] if t])
-if user:
-    tok.add_special_tokens(user)
+tok.add_special_tokens([unk, *control])
 kw = dict(tokenizer_object=tok, unk_token=unk, bos_token=bos, eos_token=eos)
 if pad:
     kw["pad_token"] = pad
 hf = PreTrainedTokenizerFast(**kw)
-if "<|im_start|>" in user:
+if "<|im_start|>" in control:
     hf.chat_template = (
         "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{% endfor %}"
         "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"

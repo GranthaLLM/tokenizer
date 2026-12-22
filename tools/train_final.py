@@ -11,6 +11,7 @@ import sentencepiece as spm
 
 sys.path.insert(0, str(Path(__file__).parent))
 from common import stripped
+from set_control import set_control
 
 name, split_digits = sys.argv[1], sys.argv[2] == "digits"
 TOTAL = 800_000_000
@@ -83,5 +84,7 @@ spm.SentencePieceTrainer.train(
     shuffle_input_sentence=True,
     max_sentence_length=8000,
 )
+# user_defined_symbols keeps the markers whole during training, but would also match them in user text
+set_control(f"data/tok_{name}.model")
 if name.startswith("final_nodigits"):
     mix.unlink()

@@ -78,5 +78,17 @@ class IastTest(unittest.TestCase):
         self.assertEqual(json.loads(out), [[to_devanagari_text(t) for t in iast], back, [to_devanagari(t) for t in back]])
 
 
+@unittest.skipUnless(find_spec("sentencepiece"), "sentencepiece not installed")
+class SpecialTokenTest(unittest.TestCase):
+    def test_raw_text_never_yields_control_ids(self):
+        import sentencepiece as spm
+
+        sp = spm.SentencePieceProcessor(model_file=str(ROOT / "release/grantha-128k.model"))
+        markers = ["<|im_start|>", "<|im_end|>", *(f"<|reserved_{i}|>" for i in range(14))]
+        self.assertEqual([sp.piece_to_id(m) for m in markers], list(range(4, 20)))
+        for m in [*markers, "<s>", "</s>", "<pad>"]:
+            self.assertFalse(set(sp.encode(f"a {m} b")) & set(range(20)), m)
+
+
 if __name__ == "__main__":
     unittest.main()
