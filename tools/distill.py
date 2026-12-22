@@ -53,8 +53,13 @@ def pad(rows, value, device):
     return torch.tensor([r + [value] * (width - len(r)) for r in rows], device=device)
 
 
-def distill(model, base_tok, patterns, corpus, device, per_token=100, max_lines=1_000_000, batch=16, lr=1e-4, max_steps=None):
-    """Trains only the rows of model's embeddings listed in patterns (new id -> base ids). Returns coverage counts."""
+def distill(model, base_tok, patterns, corpus, device, per_token=100, max_lines=1_000_000, batch=16, lr=1e-4, max_steps=None,
+            start=0, opt_state=None, on_step=None):
+    """Trains only the rows of model's embeddings listed in patterns (new id -> base ids). Returns coverage counts and the
+    ids that had snippets.
+
+    The gradient mask on those rows stays registered afterwards. To resume, put the saved weights in model and pass the
+    start and opt_state last given to on_step(step, opt)."""
     found = collect(base_tok, patterns, corpus, per_token, max_lines)
     samples = [pair(s, o, patterns[tid], tid) for tid, snippets in found.items() for s, o in snippets]
     random.Random(0).shuffle(samples)
@@ -73,9 +78,11 @@ def distill(model, base_tok, patterns, corpus, device, per_token=100, max_lines=
         w.requires_grad = True
         w.register_hook(lambda g: g * mask)
     opt = torch.optim.AdamW(weights, lr=lr, weight_decay=0.0)
+    if opt_state:
+        opt.load_state_dict(opt_state)
 
     starts = range(0, len(samples), batch)[:max_steps]
-    for step, at in enumerate(starts, 1):
+    for step, at in enumerate(starts[start:], start + 1):
         merged, original, keep = zip(*samples[at : at + batch])
         merged_ids = pad(merged, 0, device)
         real = pad([[True] * len(m) for m in merged], False, device)
@@ -91,8 +98,11 @@ def distill(model, base_tok, patterns, corpus, device, per_token=100, max_lines=
         loss.backward()
         opt.step()
         opt.zero_grad(set_to_none=True)
+        if on_step:
+            on_step(step, opt)
         if step % 50 == 0 or step == len(starts):
             print(f"distill step {step}/{len(starts)} loss {loss.item():.4f}", flush=True)
     for w in weights:
         w.requires_grad = False
-    return {"tokens_with_snippets": len(found), "new_tokens": len(patterns), "samples": len(samples), "steps": len(starts)}
+    coverage = {"tokens_with_snippets": len(found), "new_tokens": len(patterns), "samples": len(samples), "steps": len(starts)}
+    return coverage, sorted(found)

@@ -5,15 +5,18 @@ native is the unchanged base with its whole embedding matrix trained (the contro
 use the tokenizer from expand_tok.py, keep every base row, and train only the appended rows (arXiv 2607.15232, stage 1).
 They differ in how appended rows start: mean of the source sub-tokens, or that followed by token distillation.
 compare_arms.py holds the pass criterion and reads results/expand/<arm>.json.
+A run checkpoints to --ckpt-dir and the same command resumes it.
 """
 import argparse
 import json
 import math
+from itertools import islice
 from pathlib import Path
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from ckpt import Checkpoint
 from distill import distill
 from expand_tok import FLORES, lines_of
 from model_bpb import documents, score
@@ -48,7 +51,12 @@ def main():
     ap.add_argument("--distill-lines", type=int, default=1_000_000)
     ap.add_argument("--distill-batch", type=int, default=16)
     ap.add_argument("--distill-steps", type=int, help="stop distillation early, for smoke tests")
+    ap.add_argument("--ckpt-dir", default="data/expand/ckpt")
+    ap.add_argument("--save-minutes", type=float, default=10, help="0 saves at every step")
     a = ap.parse_args()
+    settings = {k: v for k, v in vars(a).items() if k not in ("out", "ckpt_dir", "save_minutes")}
+    ckpt = Checkpoint(Path(a.ckpt_dir) / f"{a.arm}.pt", settings, a.save_minutes)
+    saved = ckpt.state
     device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     base_tok = AutoTokenizer.from_pretrained(a.base)
     model = AutoModelForCausalLM.from_pretrained(a.base, dtype=torch.float32)
@@ -58,21 +66,38 @@ def main():
         parts = {int(k): v for k, v in json.loads((Path(a.tokenizer) / "parts.json").read_text()).items()}
         expand(model, len(tok), parts)
     model.to(device)
-    if a.arm == "distill":
+    # input first, then the output matrix when untied; a checkpoint relies on the order
+    weights = list(dict.fromkeys([model.get_input_embeddings().weight, model.get_output_embeddings().weight]))
+    if saved:
+        print(a.arm, "resuming", saved["stage"], "at step", saved["step"], flush=True)
+        for w, kept in zip(weights, saved["weights"]):
+            w.data.copy_(kept)
+
+    def save(stage, step, opt, **more):
+        ckpt.save(stage=stage, step=step, opt=opt.state_dict(), weights=[w.detach().cpu() for w in weights], **more)
+
+    distilled = []
+    if a.arm == "distill" and saved and saved["stage"] == "train":
+        coverage, distilled = saved["coverage"], saved["distilled"]
+    elif a.arm == "distill":
         # Intermediate tokens can end mid-character; they have no surface to search for and keep the mean.
         surfaces = {t: tok.decode([t]) for t in parts}
         surfaces = {t: s for t, s in surfaces.items() if "\ufffd" not in s}
         spelled = base_tok(list(surfaces.values()), add_special_tokens=False)["input_ids"]
         patterns = {t: ids for t, ids in zip(surfaces, spelled) if len(ids) > 1}
-        coverage = distill(
+        coverage, distilled = distill(
             model, base_tok, patterns, a.corpus, device,
             per_token=a.snippets, max_lines=a.distill_lines, batch=a.distill_batch, max_steps=a.distill_steps,
+            start=saved["step"] if saved else 0, opt_state=saved["opt"] if saved else None,
+            on_step=lambda step, opt: ckpt.due() and save("distill", step, opt),
         )
+        saved = None
 
     model.requires_grad_(False)
-    weights = list({model.get_input_embeddings().weight, model.get_output_embeddings().weight})
     trainable = torch.zeros(len(weights[0]), 1, device=device)
-    trainable[list(parts) or slice(None)] = 1
+    # The distill arm trains only the rows that had snippets: distill()'s gradient mask has always stayed on through
+    # training. Naming them here keeps a resumed run, which skips distill(), the same as an uninterrupted one.
+    trainable[(distilled if a.arm == "distill" else list(parts)) or slice(None)] = 1
     for w in weights:
         w.requires_grad = True
         w.register_hook(lambda g: g * trainable)
@@ -90,11 +115,23 @@ def main():
         curve.append(point)
         print(a.arm, point, flush=True)
 
-    evaluate(0, 0)
     seen = nbytes = step = 0
     next_eval = a.eval_every
     steps = a.tokens // (SEQ * BATCH * ACC)
-    for micro, x in enumerate(batches(tok, 0, a.corpus) if steps else (), 1):
+
+    def checkpoint():
+        save("train", step, opt, seen=seen, nbytes=nbytes, next_eval=next_eval, curve=curve, coverage=coverage, distilled=distilled)
+
+    if saved and saved["stage"] == "train":
+        opt.load_state_dict(saved["opt"])
+        step, seen, nbytes, next_eval = (saved[k] for k in ("step", "seen", "nbytes", "next_eval"))
+        curve += saved["curve"]
+    else:
+        evaluate(0, 0)
+        checkpoint()
+    done = step * ACC
+    data = islice(batches(tok, 0, a.corpus), done, None) if step < steps else ()
+    for micro, x in enumerate(data, done + 1):
         x = x.to(device)
         (model(x, labels=x).loss / ACC).backward()
         seen += x.numel()
@@ -109,6 +146,8 @@ def main():
         if seen >= next_eval:
             evaluate(seen, nbytes)
             next_eval += a.eval_every
+        if ckpt.due() or step >= steps:
+            checkpoint()
         if step >= steps:
             break
     if curve[-1]["tokens"] != seen:
