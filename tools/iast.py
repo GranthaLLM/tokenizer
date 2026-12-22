@@ -8,15 +8,24 @@ CON = {
     "k": "क", "g": "ग", "ṅ": "ङ", "c": "च", "j": "ज", "ñ": "ञ", "ṭ": "ट", "ḍ": "ड", "ṇ": "ण",
     "t": "त", "d": "द", "n": "न", "p": "प", "b": "ब", "m": "म", "y": "य", "r": "र", "l": "ल", "v": "व",
     "ś": "श", "ṣ": "ष", "s": "स", "h": "ह",
+    # ISO 15919 uses ḷ for ळ, but ḷ is vocalic ऌ here (IAST), so ळ is written ḻ.
+    "ḻ": "ळ",
 }
-MISC = {"ṃ": "ं", "ṁ": "ं", "ḥ": "ः", "ꣳ": "ं", "m̐": "ँ", "'": "ऽ", "’": "ऽ", "ʼ": "ऽ", "|": "।", "||": "॥"}
+MISC = {"ṃ": "ं", "ṁ": "ं", "ḥ": "ः", "m̐": "ँ", "'": "ऽ", "’": "ऽ", "ʼ": "ऽ", "|": "।", "||": "॥"}
 DIG = dict(zip("0123456789", "०१२३४५६७८९"))
 VIRAMA = "्"
-IAST_CHARS = set("aāiīuūṛṝḷḹeoṃṁḥkgṅcjñṭḍṇtdnpbmyrlvśṣsh")
+IAST_CHARS = set("aāiīuūṛṝḷḹeoṃṁḥkgṅcjñṭḍṇtdnpbmyrlḻvśṣsh")
 ALLOWED = IAST_CHARS | set(" \t|/-'’ʼ.,;:!?()[]0123456789\"“”‘")
+UNASPIRATED_STOPS = set("kgcjṭḍtdpb")
 
 _con_keys = sorted(CON, key=len, reverse=True)
 _vow_keys = sorted(VOW, key=len, reverse=True)
+
+
+def _is_separator_colon(s, i):
+    """ISO 15919 colon that only keeps two letters apart: a:i is अइ (ai is ऐ), k:h is क्ह (kh is ख), |:| is ।। (|| is ॥)."""
+    prev, nxt = s[i - 1 : i], s[i + 1 : i + 2]
+    return s[i] == ":" and ((prev == "a" and nxt in ("i", "u")) or (prev in UNASPIRATED_STOPS and nxt == "h") or prev == nxt == "|")
 
 
 def convert_map(s):
@@ -35,6 +44,8 @@ def convert_map(s):
             j = i
             while j < n and s[j] in "|/":
                 j += 1
+            if prev_con:
+                emit(VIRAMA)
             for k in range(i, j):
                 starts[k] = pos
             emit("॥" if j - i >= 2 else "।")
@@ -45,7 +56,12 @@ def convert_map(s):
             starts[i] = pos
             i += 1
             continue
-        hit = next((k for k in _con_keys if s.startswith(k, i)), None)
+        if _is_separator_colon(s, i):
+            starts[i] = pos
+            i += 1
+            continue
+        # m̐ must win over the consonant m
+        hit = None if s.startswith("m̐", i) else next((k for k in _con_keys if s.startswith(k, i)), None)
         if hit:
             for k in range(i, i + len(hit)):
                 starts[k] = pos
@@ -67,9 +83,14 @@ def convert_map(s):
         if prev_con:
             emit(VIRAMA)
             prev_con = False
-        if c in MISC:
-            emit(MISC[c])
-        elif c in DIG:
+        mark = "m̐" if s.startswith("m̐", i) else c
+        if mark in MISC:
+            for k in range(i, i + len(mark)):
+                starts[k] = pos
+            emit(MISC[mark])
+            i += len(mark)
+            continue
+        if c in DIG:
             emit(DIG[c])
         else:
             emit(c)
