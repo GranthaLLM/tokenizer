@@ -37,8 +37,8 @@ def transplant(model, old_tok, new_tok):
     model.config.vocab_size = len(new_tok)
 
 
-def batches(tok, seed):
-    pf = pq.ParquetFile("data/pool/train.parquet")
+def batches(tok, seed, corpus="data/pool/train.parquet"):
+    pf = pq.ParquetFile(corpus)
     groups = random.Random(seed).sample(range(pf.num_row_groups), 3)
     lines = pf.read_row_groups(groups, columns=["text"]).column("text").to_pylist()
     random.Random(seed).shuffle(lines)
