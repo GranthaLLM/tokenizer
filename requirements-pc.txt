@@ -4,3 +4,4 @@ safetensors
 numpy
 pyarrow
 vllm
+sentencepiece>=0.2.2
