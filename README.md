@@ -45,6 +45,8 @@ assert sp.decode(ids) == "कर्मण्येवाधिकारस्त
 
 Special tokens: `<unk>` 0, `<s>` 1, `</s>` 2 (end of text), `<pad>` 3, chat markers `<|im_start|>` and `<|im_end|>` 4 and 5, and 14 reserved slots (6 to 19). Input should be NFC; the Hugging Face tokenizer applies it for you.
 
+Ids 1 to 19 are control pieces: SentencePiece never produces them from raw text (get their ids with `sp.piece_to_id`), and `sp.decode` drops them.
+
 ### Try it in the browser
 
 Live page: **https://grantha-tokenizer.vercel.app**. Type or paste text and see where Grantha cuts it, next to the real tokenizers of Gemma, Llama, Qwen, Mistral, DeepSeek, Sarvam, Param2 and more. Everything runs in your browser; comparison tokenizers download from Hugging Face on first use.
@@ -61,6 +63,34 @@ tok.apply_chat_template([{"role": "user", "content": "अनुवादय"}], 
 ```
 
 The Hugging Face tokenizer applies NFC first and returns the same ids as SentencePiece on all 3,036 FLORES Sanskrit, English and Hindi lines.
+
+Unlike SentencePiece, Hugging Face matches special token strings such as `<|im_end|>` in any input by default. Encode untrusted user content with `split_special_tokens=True` and add the chat markers as ids. Do not pass it through `apply_chat_template`, which parses it together with the markers.
+
+```python
+ids = tok.encode(user_text, add_special_tokens=False, split_special_tokens=True)
+```
+
+### IAST
+
+The model is trained on Devanagari, so raw IAST is expensive. `tools/iast_codec.py` converts IAST to Devanagari before encoding and back to IAST after decoding:
+
+```python
+import sys
+
+sys.path.insert(0, "tools")
+from iast_codec import IastTokenizer
+
+tok = IastTokenizer("release/grantha-128k.model")
+tok.decode(tok.encode("dharmakṣetre kurukṣetre"))
+```
+
+Words with IAST diacritics are converted. On lines where at least half the words have them, plain IAST words and punctuation are converted too. URLs and emails are left alone, as is diacritic-free IAST on other lines, which cannot be told apart from English. Telling English and other foreign words from IAST is a heuristic (letters, word shape and a short word list), so some are converted on mostly-IAST lines. Encoding decoded output again may not give the same ids, since a word with a vowel hiatus (`goagra` for गोअग्र) stays IAST. Decoded output is lowercase, and every Devanagari character comes back as IAST, including text that was typed in Devanagari.
+
+Decoded text is IAST with two additions: ISO 15919's colon where letters must stay apart (`a:i` is अइ, `ai` is ऐ; `k:h` is क्ह, `kh` is ख; `|:|` is ।।), and `ḻ` for ळ, since `ḷ` is vocalic ऌ.
+
+The web page accepts IAST too (`web/iast.js`): Grantha gets the converted text and shows its cuts in IAST, while the other tokenizers get the IAST as typed. `python tools/tokenizer_page.py` does not convert.
+
+Tokens per word on IAST text, and the raw-IAST cost, are in [`iast_eval.md`](results/iast_eval.md).
 
 ## Example
 
@@ -104,7 +134,7 @@ Grantha keeps words such as `नारायणं`, `निखिल`, `पू�
 <details>
 <summary><b>Compound boundaries</b></summary>
 
-Sandhi and compounds hide where words end, and BPE cuts at frequent letter strings instead. On the 258,707 benchmark compounds below, 76.9% of true boundaries are also token boundaries (F1 0.71, 2.75 tokens per word). Gemma 3 / 4 respects 88.9% (F1 0.50) but needs 5.20 tokens per word, because it cuts everything into small pieces. Param2 respects 58.0% (F1 0.34).
+Sandhi and compounds hide where words end, and BPE cuts at frequent letter strings instead. On the 258,707 benchmark compound occurrences below, 76.9% of true boundaries are also token boundaries (F1 0.71, 2.75 tokens per word). Gemma 3 / 4 respects 88.9% (F1 0.50) but needs 5.20 tokens per word, because it cuts everything into small pieces. Param2 respects 58.0% (F1 0.34).
 
 On [SandhiKosh](https://github.com/sanskrit-sandhi/SandhiKosh) (8,964 words with sandhi junctions marked) Grantha reaches F1 0.41 against 0.37 for Gemma 3 / 4 at 2.78 tokens per word instead of 5.12, and finds 56% of the junctions where Gemma finds 90% by cutting everything; the boundary tagger below reaches F1 0.54. SandhiKosh marks sandhi junctions only, so cuts at other word boundaries count as errors and precision is low for every tokenizer. Per-corpus numbers: [`sandhikosh.md`](results/sandhikosh.md).
 
@@ -150,11 +180,11 @@ The held-out material doubles as a benchmark for Sanskrit tokenizers.
 
 | file | contents |
 |---|---|
-| `benchmark/compounds_test.jsonl.gz` | 258,707 compounds from 18 held-out DCS works. Each item has the word and its boundaries, each boundary a list of acceptable cut positions (sandhi can fuse a vowel into the letter before the cut) |
+| `benchmark/compounds_test.jsonl.gz` | 258,707 compound occurrences (160,704 unique words) from 18 held-out DCS works. Each item has the word and its boundaries, each boundary a list of acceptable cut positions (sandhi can fuse a vowel into the letter before the cut) |
 | `benchmark/unsplit_controls.txt.gz` | 104,863 words DCS does not split |
 | `benchmark/heldout_text.parquet`, `heldout_works.json` | Text of the 18 held-out DCS works (CC BY 4.0), and the names of all 56 held-out works. GRETIL is CC BY-NC-SA, so its text is not redistributed here; rebuild it from the [GRETIL mirror](https://github.com/INDOLOGY/GRETIL-mirror) with `tools/build_classical.py` and `tools/split_classical.py` |
 | `benchmark/compounds_samasa_uoh.jsonl.gz` | 7,429 compounds from the University of Hyderabad samaasa-tagged corpus, split by human annotators. The written word is rebuilt from the tagged components and kept only if it occurs in our corpus |
-| `benchmark/compounds_vedanta.jsonl.gz` | 270 long Madhva-style Vedanta words (733 boundaries), split by hand into real words. Vedic mantras with accent marks are left out |
+| `benchmark/compounds_vedanta.jsonl.gz` | 270 long Madhva-style Vedanta words (733 boundaries), split into real words starting from model guesses; the hand check is not yet confirmed. Vedic mantras with accent marks are left out |
 
 ```bash
 python tools/score_compounds.py sp:release/grantha-128k.model
@@ -169,8 +199,9 @@ python tools/score_compounds.py hf:google/gemma-4-12B-it
 | Mistral Large 4 | 0.230 | 0.656 | 0.340 | 5.64 |
 | Param2 | 0.235 | 0.580 | 0.335 | 4.99 |
 
-Recall is the share of true boundaries that are also token boundaries, so a tokenizer can raise it by cutting more. Read it with tokens per word. The gold boundaries come from DCS annotation, which is stronger on epic and Purana text than on philosophical prose. The Vedanta set is not yet human-checked.
+Scores count every occurrence, so frequent words weigh more. `score_compounds.py` scores only the words in the file given with `--data`; it does not read `unsplit_controls.txt.gz`, so splitting a word DCS leaves whole is not penalised.
 
+Recall is the share of true boundaries that are also token boundaries, so a tokenizer can raise it by cutting more. Read it with tokens per word. The gold boundaries come from DCS annotation, which is stronger on epic and Purana text than on philosophical prose.
 ## Training data
 
 | part | source | size |
@@ -180,6 +211,44 @@ Recall is the share of true boundaries that are also token boundaries, so a toke
 | English | Wikipedia (20231101.en, shard 0) and FineWeb-Edu (sample/10BT, shard 0) | 400M characters |
 
 The tokenizer is trained with spaces removed from 25% of the Sanskrit lines, so a word has nearly the same pieces whether or not spaces surround it.
+
+## Building from source
+
+Run everything from the repository root after `pip install -r requirements.txt`. The order below follows each script's inputs and outputs; it has not been re-run end to end.
+
+**Get the data** (all but SandhiKosh is needed for training):
+
+```bash
+python tools/fetch_sansar.py    # data/raw/sansar (latest revision, recorded in REVISION)
+python tools/fetch_english.py   # data/raw/english
+git clone https://github.com/OliverHellwig/sanskrit data/raw/dcs          # DCS
+git clone https://github.com/INDOLOGY/GRETIL-mirror data/raw/gretil       # GRETIL
+mkdir -p data/flores                                                      # FLORES-200
+curl -L https://tinyurl.com/flores200dataset | tar xz -C data/flores
+git clone https://github.com/sanskrit-sandhi/SandhiKosh data/SandhiKosh   # evaluation only
+```
+
+`holdout_index.py` also needs [`GranthaLLM/corpus`](https://github.com/GranthaLLM/corpus) checked out next to this repository (`../corpus`), so that its text can be excluded from training.
+
+**Build and train:**
+
+| step | command | reads | writes (under `data/` unless shown) |
+|---|---|---|---|
+| 1 | `python tools/holdout_index.py` | `../corpus` | `holdout_index.pkl` |
+| 2 | `python tools/build_pool.py` | Sansar, 1 | `pool/pool_all.parquet`, `results/pool_stats.md` |
+| 3 | `python tools/split.py` | 2 | `pool/train.parquet`, `pool/heldout.parquet` |
+| 4 | `python tools/make_sample.py` | 3 | `pool/sample.txt` |
+| 5 | `python tools/make_mix.py` | 4, English, FLORES dev and devtest | `pool/san_f.txt`, `pool/en_wiki.txt`, `pool/en_fineweb.txt` |
+| 6 | `python tools/build_classical.py` | DCS, GRETIL | `pool/classical_all.parquet` |
+| 7 | `python tools/split_classical.py` | 1, 6 | `pool/classical_train.parquet`, `pool/classical_test.parquet`, `classical_test_index.pkl` |
+| 8 | `python tools/filter_san.py` | 5, 7 | `pool/san_g.txt` |
+| 9 | `python tools/filter_corpus.py` | 1, 8 | `pool/san_h.txt` |
+| 10 | `NOSPACE=0.25 python tools/train_final.py final_128 digits` | 1, 5, 7, 9 | `mix_space25.txt`, `tok_final_128.model` and `.vocab` |
+| 11 | `python tools/to_hf.py data/tok_final_128.model release/hf` | 10, FLORES devtest | `release/hf/` |
+
+`NOSPACE` is the share of Sanskrit lines that have their spaces removed; without it no lines do. `digits` splits numbers into single digits. An existing `data/mix_space25.txt` is reused, so delete it after changing any input. To release, copy `data/tok_final_128.model` and `.vocab` to `release/grantha-128k.*`.
+
+**Evaluate:** `python tools/sandhi_eval.py` needs SandhiKosh, `python tools/iast_eval.py` needs steps 3 and 7 and FLORES. `python tools/dcs_gold.py` then `python tools/build_benchmark.py` rebuild the DCS benchmark files, but `build_benchmark.py` also copies `data/vedanta_to_label.csv`, which no script here creates. The Vedanta labels and the [University of Hyderabad](https://sanskrit.uohyd.ac.in/Corpus/) source files are not in this repository; use the committed benchmark files.
 
 ## Credits
 
